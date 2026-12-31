@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LusPikK Data - Maps Data</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Lilita+One&family=Inter:wght@400;600;700&display=swap');
+:root{--bg:#08080a;--card:#0e0e11;--line:#232329;--mut:#9a98a8;--acc:#8b7cf6}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:#eee;font:13px Inter,system-ui,sans-serif;padding:24px 32px}
+h1,h2,.n{font-family:'Lilita One',Inter,sans-serif;font-weight:400}
+h1{font-size:36px;margin:0 0 6px}
+h2{font-size:15px;margin:0;padding:16px 18px;border-bottom:1px solid var(--line)}
+#status{color:var(--mut);margin-bottom:16px}
+button,input{font:inherit;color:var(--mut);background:var(--card);border:1px solid var(--line);border-radius:8px;cursor:pointer}
+button.on{border-color:var(--acc);color:var(--acc);background:#1a1730}
+button:disabled{opacity:.3;cursor:default}
+#maps{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;margin-bottom:20px}
+#maps button{padding:12px 6px}
+main{display:flex;gap:20px;align-items:flex-start}
+aside,.card{background:var(--card);border:1px solid var(--line);border-radius:14px}
+aside{width:260px;flex:none;padding:18px}
+aside label{display:block;color:var(--mut);font-size:11px;letter-spacing:.1em;margin:16px 0 8px}
+input[type=date]{width:100%;padding:10px;color:#eee;color-scheme:dark}
+#regions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#regions button{padding:11px}
+#regions button:first-child{grid-column:1/-1}
+#mapimg img{width:100%;border-radius:10px;margin-top:4px}
+#count{font-size:22px;font-weight:700}
+#tables{display:flex;gap:20px;overflow-x:auto;flex:1;min-width:0;padding-bottom:10px}
+.card{flex:none;width:370px}
+table{width:100%;border-collapse:collapse}
+th,td{padding:0 6px;height:31px;border-bottom:1px solid #1a1a1f;text-align:left;white-space:nowrap}
+th{color:var(--mut);font-size:11px;cursor:pointer}
+td:first-child,th:first-child{padding-left:16px;color:var(--mut)}
+.g{color:#6ea8fe;font-weight:700}.wr{font-weight:700}.pr{color:var(--mut)}
+.b img,.b i{width:27px;height:27px;border-radius:50%;vertical-align:middle;margin-right:4px}
+.b i{display:inline-block;background:#2a2a33;text-align:center;line-height:27px;font-style:normal;font-size:10px}
+.n{display:inline-block;max-width:66px;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;font-size:11px}
+.pager{display:flex;justify-content:space-between;align-items:center;padding:10px 16px;color:var(--mut)}
+.pager button{padding:3px 10px}
+@media(max-width:800px){body{padding:16px}main{flex-direction:column}aside{width:100%}#tables{width:100%}}
+</style>
+</head>
+<body>
+<h1>Maps Data</h1>
+<div id="status">Cargando partidas…</div>
+<div id="assets" style="color:#f5a524"></div>
+<div id="maps"></div>
+<main>
+<aside>
+  <label>DATE RANGE (DESDE)</label><input type="date" id="from">
+  <label>REGION</label><div id="regions"></div>
+  <label>MAP</label><div id="mapimg"></div>
+  <label>GAMES IN VIEW</label><div id="count">0</div>
+</aside>
+<div id="tables"></div>
+</main>
+<script>
+const URL_ = 'https://edqvvwgceilytenjinaf.supabase.co/rest/v1/';
+const KEY = 'sb_publishable_tG7BHsLMZjxaEwIbMIfQpA_wZsAKTJ6';
+const PAGE = 1000, ROWS = 15;
+const TABLES = [
+  {t:'Most Picked Brawler', size:1, sort:'g'},
+  {t:'Best Brawler',        size:1, sort:'w'},
+  {t:'Most Picked Pair',    size:2, sort:'g'},
+  {t:'Best Pair',           size:2, sort:'w'}
+].map(x => ({...x, page:0}));
+
+const battles = new Map(), fixes = new Map(), icons = {}, mapInfo = {};
+let map = null, region = null, lastCreated = null, busy = false;
+
+const $ = id => document.getElementById(id);
+const norm = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const mapName = m => norm(m) === 'beachball' ? 'Super Beach' : (m || '?');
+
+async function getAll(table, query) {
+  const out = [];
+  for (;;) {
+    const r = await fetch(`${URL_}${table}?select=*&${query}&limit=${PAGE}&offset=${out.length}`, {headers:{apikey:KEY}});
+    if (!r.ok) throw new Error(`${table}: HTTP ${r.status} ${await r.text()}`);
+    const d = await r.json();
+    if (!d.length) return out;
+    out.push(...d);
+    if (d.length < PAGE) return out;
+  }
+}
+
+// winner puede venir como "a"/"b", "team_a"/"team_b" o el nombre del equipo
+function side(b) {
+  const w = norm(fixes.get(b.key) ?? b.winner);
+  if (!w) return null;
+  if (w === norm(b.team_a)) return 'a';
+  if (w === norm(b.team_b)) return 'b';
+  if (w === 'a' || w === 'teama') return 'a';
+  if (w === 'b' || w === 'teamb') return 'b';
+  return null;
+}
+
+function when(b) {
+  if (b.battle_at) return b.battle_at.slice(0, 10);
+  const m = /^(\d{4})(\d\d)(\d\d)T/.exec(b.raw_time || '');
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : (b.created_at || '').slice(0, 10);
+}
+
+async function refresh(full) {
+  if (busy) return;
+  busy = true;
+  try {
+    const since = !full && lastCreated ? `&created_at=gte.${encodeURIComponent(lastCreated)}` : '';
+    const rows = await getAll('battles', 'order=created_at.asc,key.asc' + since);
+    const corr = await getAll('battle_result_corrections', 'order=battle_key.asc');
+    if (full) battles.clear();
+    for (const b of rows) {
+      battles.set(b.key, b);
+      if (b.created_at && (!lastCreated || Date.parse(b.created_at) > Date.parse(lastCreated))) lastCreated = b.created_at;
+    }
+    fixes.clear();
+    corr.forEach(c => fixes.set(c.battle_key, c.winner));
+    render();
+    const bad = [...battles.values()].filter(b => !side(b));
+    const last = [...battles.values()].map(when).sort().pop();
+    $('status').textContent = `${battles.size} partidas${last ? ' · última: ' + last.split('-').reverse().join('/') : ''} · actualizado ${new Date().toLocaleTimeString('es-ES')}` +
+      (bad.length ? ` · ${bad.length} sin ganador reconocido (excluidas), ejemplo de winner: "${fixes.get(bad[0].key) ?? bad[0].winner}"` : '') +
+      (battles.size ? '' : ' · la tabla no devuelve filas: revisa la política de lectura (RLS)');
+  } catch (e) {
+    $('status').textContent = 'Error al leer Supabase: ' + e.message;
+  } finally { busy = false; }
+}
+
+function combos(list, n, start = 0, acc = [], out = []) {
+  if (acc.length === n) { out.push(acc); return out; }
+  for (let i = start; i < list.length; i++) combos(list, n, i + 1, [...acc, list[i]], out);
+  return out;
+}
+
+function view() {
+  const from = $('from').value, sides = [];
+  let games = 0;
+  for (const b of battles.values()) {
+    if (from && when(b) < from) continue;
+    if (map && mapName(b.map) !== map) continue;
+    const win = side(b);
+    if (!win) continue;
+    let used = false;
+    for (const s of ['a', 'b']) {
+      if (region && String(b['region_' + s] || '').toUpperCase() !== region) continue;
+      const br = [...new Set((b['brawlers_' + s] || []).filter(Boolean).map(x => x.toUpperCase()))].sort();
+      if (br.length) { sides.push({br, won: win === s}); used = true; }
+    }
+    if (used) games++;
+  }
+  return {sides, games};
+}
+
+function stats(sides, size) {
+  const m = new Map();
+  let total = 0;
+  for (const s of sides) for (const c of combos(s.br, size)) {
+    const k = c.join('|');
+    const r = m.get(k) || {names:c, g:0, w:0};
+    r.g++; if (s.won) r.w++;
+    m.set(k, r); total++;
+  }
+  return [...m.values()].map(r => ({...r, pr:100 * r.g / total, wr:100 * r.w / r.g}));
+}
+
+function icon(name, showName) {
+  const src = icons[norm(name)];
+  const img = src ? `<img src="${esc(src)}" alt="${esc(name)}" title="${esc(name)}">` : `<i title="${esc(name)}">${esc(name.slice(0, 2))}</i>`;
+  return img + (showName ? `<span class="n">${esc(name)}</span>` : '');
+}
+
+function render() {
+  const names = {};
+  for (const b of battles.values()) names[mapName(b.map)] = (names[mapName(b.map)] || 0) + 1;
+  $('maps').innerHTML = Object.keys(names).sort((a, b) => names[b] - names[a])
+    .map(n => `<button data-map="${esc(n)}" class="${n === map ? 'on' : ''}">${esc(n)}</button>`).join('') +
+    `<button data-map="" class="${map ? '' : 'on'}">All Maps</button>`;
+  $('regions').innerHTML = ['', 'EMEA', 'NA', 'SA', 'APAC']
+    .map(r => `<button data-region="${r}" class="${r === (region || '') ? 'on' : ''}">${r || 'All Regions'}</button>`).join('');
+  const info = map && mapInfo[norm(map)];
+  $('mapimg').innerHTML = (info ? `<img src="${esc(info)}" alt="">` : '') + `<div class="n" style="max-width:none">${esc(map || 'All Maps')}</div>`;
+
+  const v = view(), cache = {};
+  $('count').textContent = v.games;
+  $('tables').innerHTML = TABLES.map((t, i) => {
+    const rows = [...(cache[t.size] ||= stats(v.sides, t.size))].sort((a, b) => b[t.sort] - a[t.sort] || b.g - a.g);
+    t.page = Math.min(t.page, Math.max(0, Math.ceil(rows.length / ROWS) - 1));
+    const start = t.page * ROWS;
+    const body = rows.slice(start, start + ROWS).map((r, j) => {
+      const color = `hsl(${Math.max(0, Math.min(150, (r.wr - 25) * 3))} 100% 55%)`;
+      return `<tr><td>${start + j + 1}</td><td class="b">${r.names.map(n => icon(n, t.size === 1)).join('')}</td>` +
+        `<td class="pr">${r.pr.toFixed(1)}%</td><td class="g">${r.g}</td><td class="g">${r.w}</td>` +
+        `<td class="wr" style="color:${color}">${r.wr.toFixed(1)}%</td></tr>`;
+    }).join('');
+    const head = [['', '#'], ['', ['', 'BRAWLER', 'PAIR', 'TRIO'][t.size]], ['pr', 'PR'], ['g', 'G'], ['w', 'W'], ['wr', 'WR']]
+      .map(([k, l]) => `<th ${k ? `data-sort="${k}" data-t="${i}"` : ''}>${l}${k === t.sort ? ' ▾' : ''}</th>`).join('');
+    return `<section class="card"><h2>${t.t}</h2><table><tr>${head}</tr>${body}</table><div class="pager">` +
+      `<span>${rows.length ? start + 1 : 0}-${Math.min(start + ROWS, rows.length)} / ${rows.length}</span><span>` +
+      `<button data-t="${i}" data-step="-1" ${t.page ? '' : 'disabled'}>‹</button> ` +
+      `<button data-t="${i}" data-step="1" ${start + ROWS < rows.length ? '' : 'disabled'}>›</button></span></div></section>`;
+  }).join('');
+}
+
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-map],[data-region],[data-sort],[data-step]');
+  if (!el) return;
+  const d = el.dataset;
+  if (d.step) TABLES[d.t].page += +d.step;
+  else if (d.sort) Object.assign(TABLES[d.t], {sort:d.sort, page:0});
+  else {
+    if ('map' in d) map = d.map || null; else region = d.region || null;
+    TABLES.forEach(t => t.page = 0);
+  }
+  const x = $('tables').scrollLeft;
+  render();
+  $('tables').scrollLeft = x;
+});
+$('from').addEventListener('change', render);
+
+// Iconos e imágenes de mapas (Brawlify), con dirección de reserva
+async function brawlify(path) {
+  for (const host of ['https://api.brawlify.com/v1/', 'https://api.brawlapi.com/v1/']) {
+    try {
+      const r = await fetch(host + path);
+      if (!r.ok) continue;
+      const d = await r.json();
+      if (d.list?.length) return d.list;
+    } catch (e) { console.warn(host + path, e); }
+  }
+  return null;
+}
+
+async function assets() {
+  const [b, m] = await Promise.all([brawlify('brawlers'), brawlify('maps')]);
+  b?.forEach(x => icons[norm(x.name)] = x.imageUrl2 || x.imageUrl);
+  m?.forEach(x => mapInfo[norm(x.name)] = x.imageUrl);
+  $('assets').textContent = b ? '' : 'No se han podido cargar los iconos de Brawlify.';
+  render();
+}
+
+render();
+refresh(true);
+assets();
+setInterval(() => refresh(false), 30000);      // partidas nuevas
+setInterval(() => refresh(true), 10 * 60000);  // recarga completa
+</script>
+</body>
+</html>
