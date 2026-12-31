@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="es">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -22,7 +22,7 @@ main{display:flex;gap:20px;align-items:flex-start}
 aside,.card{background:var(--card);border:1px solid var(--line);border-radius:14px}
 aside{width:260px;flex:none;padding:18px}
 aside label{display:block;color:var(--mut);font-size:11px;letter-spacing:.1em;margin:16px 0 8px}
-input[type=date]{width:100%;padding:10px;color:#eee;color-scheme:dark}
+select,input[type=date]{width:100%;padding:10px;color:#eee;color-scheme:dark}
 #regions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 #regions button{padding:11px}
 #regions button:first-child{grid-column:1/-1}
@@ -45,13 +45,14 @@ td:first-child,th:first-child{padding-left:16px;color:var(--mut)}
 </head>
 <body>
 <h1>Maps Data</h1>
-<div id="status">Cargando partidas…</div>
+<div id="status">Loading matches…</div>
 <div id="assets" style="color:#f5a524"></div>
 <div id="maps"></div>
 <main>
 <aside>
-  <label>DATE RANGE (DESDE)</label><input type="date" id="from">
+  <label>DATE RANGE (FROM)</label><input type="date" id="from">
   <label>REGION</label><div id="regions"></div>
+  <label>TEAM</label><select id="team"></select>
   <label>MAP</label><div id="mapimg"></div>
   <label>GAMES IN VIEW</label><div id="count">0</div>
 </aside>
@@ -69,7 +70,7 @@ const TABLES = [
 ].map(x => ({...x, page:0}));
 
 const battles = new Map(), fixes = new Map(), icons = {}, mapInfo = {};
-let map = null, region = null, lastCreated = null, busy = false;
+let map = null, region = null, team = '', lastCreated = null, busy = false, banPage = 0;
 
 const $ = id => document.getElementById(id);
 const norm = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -88,7 +89,7 @@ async function getAll(table, query) {
   }
 }
 
-// winner puede venir como "a"/"b", "team_a"/"team_b" o el nombre del equipo
+// winner may be "a"/"b", "team_a"/"team_b" or the team name
 function side(b) {
   const w = norm(fixes.get(b.key) ?? b.winner);
   if (!w) return null;
@@ -122,11 +123,11 @@ async function refresh(full) {
     render();
     const bad = [...battles.values()].filter(b => !side(b));
     const last = [...battles.values()].map(when).sort().pop();
-    $('status').textContent = `${battles.size} partidas${last ? ' · última: ' + last.split('-').reverse().join('/') : ''} · actualizado ${new Date().toLocaleTimeString('es-ES')}` +
-      (bad.length ? ` · ${bad.length} sin ganador reconocido (excluidas), ejemplo de winner: "${fixes.get(bad[0].key) ?? bad[0].winner}"` : '') +
-      (battles.size ? '' : ' · la tabla no devuelve filas: revisa la política de lectura (RLS)');
+    $('status').textContent = `${battles.size} matches${last ? ' · latest: ' + last.split('-').reverse().join('/') : ''} · updated ${new Date().toLocaleTimeString('en-GB')}` +
+      (bad.length ? ` · ${bad.length} with unrecognised winner (excluded), sample winner: "${fixes.get(bad[0].key) ?? bad[0].winner}"` : '') +
+      (battles.size ? '' : ' · the table returns no rows: check the read policy (RLS)');
   } catch (e) {
-    $('status').textContent = 'Error al leer Supabase: ' + e.message;
+    $('status').textContent = 'Error reading Supabase: ' + e.message;
   } finally { busy = false; }
 }
 
@@ -138,21 +139,29 @@ function combos(list, n, start = 0, acc = [], out = []) {
 
 function view() {
   const from = $('from').value, sides = [];
-  let games = 0;
+  let games = 0, banGames = 0;
+  const bans = new Map();
   for (const b of battles.values()) {
     if (from && when(b) < from) continue;
     if (map && mapName(b.map) !== map) continue;
     const win = side(b);
     if (!win) continue;
     let used = false;
+    const banned = new Set();
     for (const s of ['a', 'b']) {
+      if (team && b['team_' + s] !== team) continue;
       if (region && String(b['region_' + s] || '').toUpperCase() !== region) continue;
+      (b['bans_' + s] || []).filter(Boolean).forEach(x => banned.add(x.toUpperCase()));
       const br = [...new Set((b['brawlers_' + s] || []).filter(Boolean).map(x => x.toUpperCase()))].sort();
       if (br.length) { sides.push({br, won: win === s}); used = true; }
     }
     if (used) games++;
+    if (banned.size) {
+      banGames++;
+      banned.forEach(n => bans.set(n, (bans.get(n) || 0) + 1));
+    }
   }
-  return {sides, games};
+  return {sides, games, bans, banGames};
 }
 
 function stats(sides, size) {
@@ -181,6 +190,15 @@ function render() {
     `<button data-map="" class="${map ? '' : 'on'}">All Maps</button>`;
   $('regions').innerHTML = ['', 'EMEA', 'NA', 'SA', 'APAC']
     .map(r => `<button data-region="${r}" class="${r === (region || '') ? 'on' : ''}">${r || 'All Regions'}</button>`).join('');
+  // registered teams (in the chosen region); RIVAL is a placeholder
+  const teams = new Set();
+  for (const b of battles.values()) for (const s of ['a', 'b']) {
+    const n = b['team_' + s];
+    if (n && n !== 'RIVAL' && (!region || String(b['region_' + s] || '').toUpperCase() === region)) teams.add(n);
+  }
+  if (team && !teams.has(team)) team = '';
+  $('team').innerHTML = `<option value="">All Teams (${teams.size})</option>` + [...teams].sort((a, b) => a.localeCompare(b))
+    .map(n => `<option value="${esc(n)}" ${n === team ? 'selected' : ''}>${esc(n)}</option>`).join('');
   const info = map && mapInfo[norm(map)];
   $('mapimg').innerHTML = (info ? `<img src="${esc(info)}" alt="">` : '') + `<div class="n" style="max-width:none">${esc(map || 'All Maps')}</div>`;
 
@@ -203,25 +221,41 @@ function render() {
       `<button data-t="${i}" data-step="-1" ${t.page ? '' : 'disabled'}>‹</button> ` +
       `<button data-t="${i}" data-step="1" ${start + ROWS < rows.length ? '' : 'disabled'}>›</button></span></div></section>`;
   }).join('');
+  $('tables').insertAdjacentHTML('beforeend', banCard(v));
+}
+
+function banCard({bans, banGames}) {
+  const rows = [...bans].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  banPage = Math.min(banPage, Math.max(0, Math.ceil(rows.length / ROWS) - 1));
+  const start = banPage * ROWS;
+  const body = rows.slice(start, start + ROWS).map(([n, g], j) =>
+    `<tr><td>${start + j + 1}</td><td class="b">${icon(n, true)}</td><td class="pr">${(100 * g / banGames).toFixed(1)}%</td><td class="g">${g}</td></tr>`).join('');
+  return `<section class="card"><h2>Most Banned · ${banGames} matches with bans</h2>` +
+    (rows.length ? `<table><tr><th>#</th><th>BRAWLER</th><th>BAN RATE</th><th>BANS</th></tr>${body}</table>` : '<div class="pager">No bans recorded in this view.</div>') +
+    `<div class="pager"><span>${rows.length ? start + 1 : 0}-${Math.min(start + ROWS, rows.length)} / ${rows.length}</span><span>` +
+    `<button data-ban="-1" ${banPage ? '' : 'disabled'}>‹</button> <button data-ban="1" ${start + ROWS < rows.length ? '' : 'disabled'}>›</button></span></div></section>`;
 }
 
 document.addEventListener('click', e => {
-  const el = e.target.closest('[data-map],[data-region],[data-sort],[data-step]');
+  const el = e.target.closest('[data-map],[data-region],[data-sort],[data-step],[data-ban]');
   if (!el) return;
   const d = el.dataset;
-  if (d.step) TABLES[d.t].page += +d.step;
+  if (d.ban) banPage += +d.ban;
+  else if (d.step) TABLES[d.t].page += +d.step;
   else if (d.sort) Object.assign(TABLES[d.t], {sort:d.sort, page:0});
   else {
     if ('map' in d) map = d.map || null; else region = d.region || null;
     TABLES.forEach(t => t.page = 0);
+    banPage = 0;
   }
   const x = $('tables').scrollLeft;
   render();
   $('tables').scrollLeft = x;
 });
 $('from').addEventListener('change', render);
+$('team').addEventListener('change', e => { team = e.target.value; banPage = 0; TABLES.forEach(t => t.page = 0); render(); });
 
-// Iconos e imágenes de mapas (Brawlify), con dirección de reserva
+// Brawler icons and map images (Brawlify), with fallback host
 async function brawlify(path) {
   for (const host of ['https://api.brawlify.com/v1/', 'https://api.brawlapi.com/v1/']) {
     try {
@@ -238,15 +272,15 @@ async function assets() {
   const [b, m] = await Promise.all([brawlify('brawlers'), brawlify('maps')]);
   b?.forEach(x => icons[norm(x.name)] = x.imageUrl2 || x.imageUrl);
   m?.forEach(x => mapInfo[norm(x.name)] = x.imageUrl);
-  $('assets').textContent = b ? '' : 'No se han podido cargar los iconos de Brawlify.';
+  $('assets').textContent = b ? '' : 'Could not load Brawlify icons.';
   render();
 }
 
 render();
 refresh(true);
 assets();
-setInterval(() => refresh(false), 30000);      // partidas nuevas
-setInterval(() => refresh(true), 10 * 60000);  // recarga completa
+setInterval(() => refresh(false), 30000);      // new matches
+setInterval(() => refresh(true), 10 * 60000);  // full reload
 </script>
 </body>
 </html>
